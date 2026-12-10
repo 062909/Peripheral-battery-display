@@ -76,7 +76,7 @@ public interface IPeripheralSource
 }
 
 /// <summary>
-/// Marker for a vendor protocol reader such as the Huaxi 38EE:0022 source.
+/// Marker for a vendor protocol reader such as the Huaxi mouse source.
 /// Register an implementation from the app.
 /// A reader must return null battery when its protocol does not provide one.
 /// </summary>

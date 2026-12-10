@@ -1,27 +1,35 @@
 namespace PeripheralBattery.Core;
 
 /// <summary>
-/// 38EE:0022 battery path from the public Huaxi page on hub.akkogear.com
-/// (<c>huaxi/infortech-sdk.esm.js</c>). The WebHID filter is usage page
-/// <c>0xFFA8</c> usage <c>0x0002</c>. The output report id is 11.
-/// <c>initDevice(false, false)</c> sends <c>GetCurDevType</c> 196, then
-/// <c>DevGetDongleLEDEfficacy</c> <c>[152, 0]</c> when that reply says dongle,
-/// then <c>IsConnectMouse</c> 208, and only then <c>DevGetInfo</c> <c>[129, 0]</c>.
+/// Huaxi battery path from the public page on hub.akkogear.com
+/// (<c>huaxi/index.html</c> and <c>infortech-sdk.esm.js</c>).
+/// 「连接鼠标」 is vendor <c>0x38EE</c> product <c>0x0021</c>, <c>0x0047</c>, or <c>0x0048</c>.
+/// 「连接接收器」 is <c>0x0022</c>. The WebHID filter is usage page <c>0xFFA8</c> usage <c>0x0002</c>.
+/// The output report id is 11.
+/// <c>initDevice</c> sends <c>GetCurDevType</c> 196, then <c>DevGetDongleLEDEfficacy</c>
+/// <c>[152, 0]</c> only when that reply says dongle, then <c>getMouseConnectState</c>,
+/// then <c>DevGetInfo</c> <c>[129, 0]</c>.
+/// <c>getMouseConnectState</c> returns connected for device type Mouse and does not send
+/// <c>IsConnectMouse</c> 208. Device type Dongle does send 208, and the mouse is connected
+/// only when <c>getDataSlice</c> byte 0 is 1. Any other type still sends 208, so a receiver
+/// whose type reply is missing keeps that gate.
 /// <c>parseRecvType</c> is byte 0. <c>parseRecvState</c> requires byte 2 to be 0.
 /// <c>getDataSlice</c> drops the first 3 bytes when the payload is at least 4 bytes.
 /// On that slice, charging is offset 13, the level is offset 14, and the full flag
 /// is offset 15. A level outside 0–100 is not a percentage.
-/// The public page labels <c>0x0022</c> as the receiver connection. Device type
-/// is dongle or mouse, not a wired link, so charging stays that byte.
 /// <c>parseDevType</c> is payload byte 3: 1 dongle, 2 mouse, 3 dongle boot, 4 mouse boot.
-/// The mouse is connected only when <c>getDataSlice</c> byte 0 is 1.
+/// The three direct-mouse ids are the wired link. <c>0x0022</c> is the receiver, so its
+/// charging bolt stays the official byte. None of these ids is labeled 空影 TAN8 Ultra.
 /// Windows <c>ReadFile</c> may prefix a report id. WebHID data starts at the command.
-/// This id is not labeled 空影 TAN8 Ultra.
 /// </summary>
 public static class AkkoHuaxiMouse
 {
     public const int VendorId = 0x38EE;
     public const int ProductId = 0x0022;
+    public const int ReceiverProductId = ProductId;
+    public const int WiredProductId21 = 0x0021;
+    public const int WiredProductId47 = 0x0047;
+    public const int WiredProductId48 = 0x0048;
     public const ushort UsagePage = 0xFFA8;
     public const ushort Usage = 0x0002;
     public const byte ReportId = 11;
@@ -45,7 +53,32 @@ public static class AkkoHuaxiMouse
     public const string NoteMouseNotConnected = "接收器没有上报鼠标已连接。";
 
     public static bool IsCandidate(int vendorId, int productId) =>
-        vendorId == VendorId && productId == ProductId;
+        vendorId == VendorId && (productId == ReceiverProductId || IsWiredMouse(productId));
+
+    /// <summary>
+    /// Direct mouse ids from 「连接鼠标」. The receiver <c>0x0022</c> is not one of them.
+    /// </summary>
+    public static bool IsWiredMouse(int productId) =>
+        productId is WiredProductId21 or WiredProductId47 or WiredProductId48;
+
+    /// <summary>
+    /// True for a cable mouse, false for the receiver, null when the id is neither.
+    /// </summary>
+    public static bool? WiredLink(int productId)
+    {
+        if (IsWiredMouse(productId))
+            return true;
+        if (productId == ReceiverProductId)
+            return false;
+        return null;
+    }
+
+    /// <summary>
+    /// Official charging byte, then the wired-link rule. A shown 0–100 level on
+    /// <c>0x0021</c> / <c>0x0047</c> / <c>0x0048</c> is charging. The receiver keeps the byte.
+    /// </summary>
+    public static bool? ChargingFor(int productId, bool? official, int? percent) =>
+        WiredCharging.Apply(official, WiredLink(productId), percent);
 
     public static bool IsInfoCollection(int usagePage, int usage) =>
         usagePage == UsagePage && usage == Usage;

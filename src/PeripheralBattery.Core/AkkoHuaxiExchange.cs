@@ -74,10 +74,11 @@ public static class AkkoHuaxiExchange
     }
 
     /// <summary>
-    /// Official <c>initDevice(false, false)</c> prelude, then <c>DevGetInfo</c>.
+    /// Official <c>initDevice</c> prelude, then <c>DevGetInfo</c>.
     /// Each command uses its own listen-before-send exchange.
     /// A dongle LED query that fails is recorded and does not stop the later queries.
-    /// <c>IsConnectMouse</c> must come back as 1 before a percentage is read.
+    /// Device type Mouse is already the mouse, so <c>IsConnectMouse</c> is not sent.
+    /// A dongle still has to answer that command as 1 before a percentage is read.
     /// </summary>
     public static AkkoHuaxiSessionResult ReadBattery(
         IAkkoHuaxiLink link,
@@ -119,22 +120,25 @@ public static class AkkoHuaxiExchange
             ambientFailed = true;
         }
 
-        var connected = SendAndRead(
-            link,
-            inputReportByteLength,
-            outputReportByteLength,
-            AkkoHuaxiMouse.ConnectMouseRequest(),
-            report => AkkoHuaxiMouse.TryParseMouseConnected(report, out _),
-            cancellationToken,
-            nowMs,
-            timeoutMs,
-            out var connectReport);
-        if (connected != SendPhase.Accepted
-            || connectReport is null
-            || !AkkoHuaxiMouse.TryParseMouseConnected(connectReport, out var mouseConnected)
-            || !mouseConnected)
+        if (type != HuaxiDeviceType.Mouse)
         {
-            return new(AkkoHuaxiExchangeStatus.MouseNotConnected, default, ambientFailed);
+            var connected = SendAndRead(
+                link,
+                inputReportByteLength,
+                outputReportByteLength,
+                AkkoHuaxiMouse.ConnectMouseRequest(),
+                report => AkkoHuaxiMouse.TryParseMouseConnected(report, out _),
+                cancellationToken,
+                nowMs,
+                timeoutMs,
+                out var connectReport);
+            if (connected != SendPhase.Accepted
+                || connectReport is null
+                || !AkkoHuaxiMouse.TryParseMouseConnected(connectReport, out var mouseConnected)
+                || !mouseConnected)
+            {
+                return new(AkkoHuaxiExchangeStatus.MouseNotConnected, default, ambientFailed);
+            }
         }
 
         var info = Run(link, inputReportByteLength, outputReportByteLength, cancellationToken, nowMs, timeoutMs);
