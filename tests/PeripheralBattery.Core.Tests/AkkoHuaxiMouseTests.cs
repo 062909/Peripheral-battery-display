@@ -5,9 +5,17 @@ namespace PeripheralBattery.Core.Tests;
 public class AkkoHuaxiMouseTests
 {
     [Fact]
-    public void Only_38ee_0022_uses_the_ffa8_collection()
+    public void Wired_direct_mouse_pids_and_the_receiver_use_the_ffa8_collection()
     {
+        Assert.True(AkkoHuaxiMouse.IsCandidate(0x38EE, 0x0021));
         Assert.True(AkkoHuaxiMouse.IsCandidate(0x38EE, 0x0022));
+        Assert.True(AkkoHuaxiMouse.IsCandidate(0x38EE, 0x0047));
+        Assert.True(AkkoHuaxiMouse.IsCandidate(0x38EE, 0x0048));
+        Assert.True(AkkoHuaxiMouse.IsWiredMouse(AkkoHuaxiMouse.WiredProductId21));
+        Assert.True(AkkoHuaxiMouse.IsWiredMouse(AkkoHuaxiMouse.WiredProductId47));
+        Assert.True(AkkoHuaxiMouse.IsWiredMouse(AkkoHuaxiMouse.WiredProductId48));
+        Assert.False(AkkoHuaxiMouse.IsWiredMouse(AkkoHuaxiMouse.ReceiverProductId));
+        Assert.False(AkkoHuaxiMouse.IsCandidate(0x38EE, 0x0000));
         Assert.False(AkkoHuaxiMouse.IsCandidate(0x38EE, 0x0023));
         Assert.False(AkkoHuaxiMouse.IsCandidate(0x38EE, 0x0024));
         Assert.False(AkkoHuaxiMouse.IsCandidate(0x320F, 0x5088));
@@ -102,8 +110,12 @@ public class AkkoHuaxiMouseTests
         Assert.True(on);
     }
 
-    [Fact]
-    public void Pid_0022_is_not_named_tan8_ultra_by_the_aggregator()
+    [Theory]
+    [InlineData(0x0021)]
+    [InlineData(0x0022)]
+    [InlineData(0x0047)]
+    [InlineData(0x0048)]
+    public void A_huaxi_usb_id_is_not_named_tan8_ultra_by_the_aggregator(int productId)
     {
         var devices = DeviceAggregator.Combine(
         [
@@ -111,9 +123,9 @@ public class AkkoHuaxiMouseTests
             {
                 SourceId = "akko-huaxi",
                 Priority = SourcePriority.Vendor,
-                InstanceId = "huaxi:38EE:0022",
+                InstanceId = "huaxi:38EE:" + productId.ToString("X4"),
                 VendorId = 0x38EE,
-                ProductId = 0x0022,
+                ProductId = productId,
                 KindHint = DeviceKind.Mouse,
                 BatteryPercent = 40,
             },
@@ -123,6 +135,41 @@ public class AkkoHuaxiMouseTests
         Assert.Null(device.DisplayName);
         Assert.Equal(40, device.BatteryPercent);
         Assert.DoesNotContain("空影", device.DisplayName ?? "");
+        Assert.DoesNotContain("TAN8", device.DisplayName ?? "");
+    }
+
+    [Theory]
+    [InlineData(0x0021)]
+    [InlineData(0x0047)]
+    [InlineData(0x0048)]
+    public void A_wired_level_shows_the_bolt_even_when_the_official_byte_is_idle(int productId)
+    {
+        Assert.True(AkkoHuaxiMouse.TryParseInfoPayload(Packet(40, charging: 0, full: 0), out var idle));
+        Assert.False(idle.Charging);
+        Assert.Equal(40, idle.BatteryPercent);
+        Assert.True(AkkoHuaxiMouse.ChargingFor(productId, idle.Charging, idle.BatteryPercent));
+        Assert.True(PillComposition.ShowCharging(AkkoHuaxiMouse.ChargingFor(productId, idle.Charging, idle.BatteryPercent)));
+
+        Assert.True(AkkoHuaxiMouse.TryParseInfoPayload(Packet(101, charging: 0, full: 0), out var over));
+        Assert.Null(over.BatteryPercent);
+        Assert.NotEqual(100, over.BatteryPercent);
+        Assert.False(AkkoHuaxiMouse.ChargingFor(productId, over.Charging, over.BatteryPercent));
+        Assert.False(PillComposition.ShowCharging(AkkoHuaxiMouse.ChargingFor(productId, false, 101)));
+    }
+
+    [Fact]
+    public void The_receiver_keeps_the_official_charging_byte()
+    {
+        Assert.True(AkkoHuaxiMouse.TryParseInfoPayload(Packet(62, charging: 0, full: 0), out var idle));
+        Assert.False(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.ReceiverProductId, idle.Charging, idle.BatteryPercent));
+        Assert.False(PillComposition.ShowCharging(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.ReceiverProductId, idle.Charging, idle.BatteryPercent)));
+
+        Assert.True(AkkoHuaxiMouse.TryParseInfoPayload(Packet(62, charging: 1, full: 1), out var on));
+        Assert.True(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.ReceiverProductId, on.Charging, on.BatteryPercent));
+        Assert.True(PillComposition.ShowCharging(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.ReceiverProductId, on.Charging, on.BatteryPercent)));
+
+        Assert.Null(AkkoHuaxiMouse.WiredLink(0x0023));
+        Assert.False(AkkoHuaxiMouse.ChargingFor(0x0023, false, 40));
     }
 
     private static byte[] Packet(int level, int charging, int full)

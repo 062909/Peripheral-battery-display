@@ -110,11 +110,18 @@ public class ChargingMarkTests
         Assert.Equal(HuaxiDeviceType.Mouse, mouse);
         Assert.True(AkkoHuaxiMouse.TryParseInfoPayload(HuaxiInfo(40, charging: 0), out var akkoIdle));
         Assert.False(akkoIdle.Charging);
-        AssertNoBolt(Publish(akkoIdle.BatteryPercent, akkoIdle.Charging, DeviceKind.Mouse), "40%");
+        var akkoWired = AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.WiredProductId21, akkoIdle.Charging, akkoIdle.BatteryPercent);
+        Assert.True(akkoWired);
+        AssertBolt(Publish(akkoIdle.BatteryPercent, akkoWired, DeviceKind.Mouse), "40%");
+        var akkoReceiverIdle = AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.ReceiverProductId, akkoIdle.Charging, akkoIdle.BatteryPercent);
+        Assert.False(akkoReceiverIdle);
+        AssertNoBolt(Publish(akkoIdle.BatteryPercent, akkoReceiverIdle, DeviceKind.Mouse), "40%");
 
         Assert.True(AkkoHuaxiMouse.TryParseInfoPayload(HuaxiInfo(62, charging: 1), out var akkoOn));
         Assert.True(akkoOn.Charging);
-        AssertBolt(Publish(akkoOn.BatteryPercent, akkoOn.Charging, DeviceKind.Mouse), "62%");
+        var akkoReceiverOn = AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.ReceiverProductId, akkoOn.Charging, akkoOn.BatteryPercent);
+        Assert.True(akkoReceiverOn);
+        AssertBolt(Publish(akkoOn.BatteryPercent, akkoReceiverOn, DeviceKind.Mouse), "62%");
 
         var compxWired = ReadCompx(61, charge: 0, type: 2);
         Assert.Equal(true, compxWired.Battery.Charging);

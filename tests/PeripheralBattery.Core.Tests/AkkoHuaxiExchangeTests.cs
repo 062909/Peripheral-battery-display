@@ -205,11 +205,60 @@ public class AkkoHuaxiExchangeTests
 
         Assert.Equal(18, result.Info.BatteryPercent);
         Assert.False(result.Info.Charging);
-        Assert.False(PillComposition.ShowCharging(result.Info.Charging));
+        Assert.True(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.WiredProductId21, result.Info.Charging, result.Info.BatteryPercent));
+        Assert.False(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.ReceiverProductId, result.Info.Charging, result.Info.BatteryPercent));
         Assert.Equal(
-            new[] { AkkoHuaxiMouse.CurDevTypeCommand, AkkoHuaxiMouse.ConnectMouseCommand, AkkoHuaxiMouse.InfoCommand },
+            new[] { AkkoHuaxiMouse.CurDevTypeCommand, AkkoHuaxiMouse.InfoCommand },
             link.Sent.Select(CommandByte).ToArray());
         Assert.DoesNotContain(link.Sent, sent => sent.Length > 1 && sent[1] == AkkoHuaxiMouse.DongleLedCommand);
+        Assert.DoesNotContain(link.Sent, sent => sent.Length > 1 && sent[1] == AkkoHuaxiMouse.ConnectMouseCommand);
+    }
+
+    [Fact]
+    public void Device_type_mouse_skips_the_connect_gate_and_still_reads_devgetinfo()
+    {
+        var link = new PreludeLink
+        {
+            Answer = command => command switch
+            {
+                AkkoHuaxiMouse.CurDevTypeCommand => CommandReply(AkkoHuaxiMouse.CurDevTypeCommand, AkkoHuaxiMouse.DeviceTypeMouse, prefix: true, reportId: 11),
+                AkkoHuaxiMouse.ConnectMouseCommand => CommandReply(AkkoHuaxiMouse.ConnectMouseCommand, 0, prefix: true, reportId: 4),
+                AkkoHuaxiMouse.InfoCommand => InfoPayload(64, charging: 0, full: 0),
+                _ => null,
+            },
+        };
+
+        var result = Read(link, 64, 64);
+
+        Assert.Equal(AkkoHuaxiExchangeStatus.Ok, result.Status);
+        Assert.Equal(64, result.Info.BatteryPercent);
+        Assert.False(result.Info.Charging);
+        Assert.True(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.WiredProductId47, result.Info.Charging, result.Info.BatteryPercent));
+        Assert.True(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.WiredProductId48, result.Info.Charging, result.Info.BatteryPercent));
+        Assert.False(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.ReceiverProductId, result.Info.Charging, result.Info.BatteryPercent));
+        Assert.Equal(
+            new[] { AkkoHuaxiMouse.CurDevTypeCommand, AkkoHuaxiMouse.InfoCommand },
+            link.Sent.Select(CommandByte).ToArray());
+    }
+
+    [Fact]
+    public void A_mouse_type_level_above_100_is_not_turned_into_a_percentage()
+    {
+        var link = new PreludeLink
+        {
+            Answer = command => command switch
+            {
+                AkkoHuaxiMouse.CurDevTypeCommand => CommandReply(AkkoHuaxiMouse.CurDevTypeCommand, AkkoHuaxiMouse.DeviceTypeMouse, prefix: false, reportId: 0),
+                AkkoHuaxiMouse.InfoCommand => InfoPayload(101, charging: 1, full: 0),
+                _ => null,
+            },
+        };
+
+        var result = Read(link, 32, 32);
+
+        Assert.Equal(AkkoHuaxiExchangeStatus.LevelOutOfRange, result.Status);
+        Assert.Null(result.Info.BatteryPercent);
+        Assert.False(AkkoHuaxiMouse.ChargingFor(AkkoHuaxiMouse.WiredProductId21, false, result.Info.BatteryPercent));
     }
 
     [Fact]

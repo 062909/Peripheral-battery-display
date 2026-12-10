@@ -6,10 +6,11 @@ using PeripheralBattery.Native;
 namespace PeripheralBattery.Sources;
 
 /// <summary>
-/// 38EE:0022 on the Huaxi collection FFA8:0002 (USB MI_02).
-/// The mouse interface MI_00 / 0001:0002 is never opened.
+/// Huaxi mice on collection FFA8:0002 (USB MI_02): direct ids 0021, 0047, and 0048,
+/// and receiver 0022. The mouse interface MI_00 / 0001:0002 is never opened.
 /// The info collection is opened exclusively first, then shared if that fails.
 /// initDevice runs before DevGetInfo, and each command arms its read first.
+/// A direct mouse that reports device type Mouse skips IsConnectMouse.
 /// </summary>
 internal sealed class AkkoHuaxiSource : IVendorBatterySource
 {
@@ -25,6 +26,8 @@ internal sealed class AkkoHuaxiSource : IVendorBatterySource
     {
         var readings = new List<RawDeviceReading>();
         var openFailed = false;
+        int failedVendor = 0;
+        int failedProduct = 0;
         NativeMethods.HidD_GetHidGuid(out var guid);
         var set = NativeMethods.SetupDiGetClassDevs(ref guid, null, IntPtr.Zero, NativeMethods.DigcfPresent | NativeMethods.DigcfDeviceInterface);
         if (set == IntPtr.Zero || set == NativeMethods.InvalidHandle)
@@ -52,7 +55,11 @@ internal sealed class AkkoHuaxiSource : IVendorBatterySource
                     if (Probe(path, cancellationToken, out var failed) is RawDeviceReading reading)
                         readings.Add(reading);
                     else if (failed)
+                    {
                         openFailed = true;
+                        failedVendor = vid;
+                        failedProduct = pid;
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -66,7 +73,7 @@ internal sealed class AkkoHuaxiSource : IVendorBatterySource
         }
 
         if (readings.Count == 0 && openFailed)
-            readings.Add(Reading(null, null, AkkoHuaxiMouse.NoteInterfaceBusy));
+            readings.Add(Reading(null, failedVendor, failedProduct, null, AkkoHuaxiMouse.NoteInterfaceBusy));
         return readings;
     }
 
@@ -109,13 +116,21 @@ internal sealed class AkkoHuaxiSource : IVendorBatterySource
                     caps.InputReportByteLength,
                     caps.OutputReportByteLength,
                     cancellationToken);
+                var vendorId = attributes.VendorId;
+                var productId = attributes.ProductId;
                 return result.Status switch
                 {
-                    AkkoHuaxiExchangeStatus.Ok => Reading(name, result.Info.BatteryPercent, null, result.Info.Charging),
-                    AkkoHuaxiExchangeStatus.LevelOutOfRange => Reading(name, null, AkkoHuaxiMouse.NoteLevelOutOfRange),
-                    AkkoHuaxiExchangeStatus.SendFailed => Reading(name, null, AkkoHuaxiMouse.NoteSendFailed),
-                    AkkoHuaxiExchangeStatus.MouseNotConnected => Reading(name, null, AkkoHuaxiMouse.NoteMouseNotConnected),
-                    _ => Reading(name, null, AkkoHuaxiMouse.NoteNoInfoReply),
+                    AkkoHuaxiExchangeStatus.Ok => Reading(
+                        name,
+                        vendorId,
+                        productId,
+                        result.Info.BatteryPercent,
+                        null,
+                        AkkoHuaxiMouse.ChargingFor(productId, result.Info.Charging, result.Info.BatteryPercent)),
+                    AkkoHuaxiExchangeStatus.LevelOutOfRange => Reading(name, vendorId, productId, null, AkkoHuaxiMouse.NoteLevelOutOfRange),
+                    AkkoHuaxiExchangeStatus.SendFailed => Reading(name, vendorId, productId, null, AkkoHuaxiMouse.NoteSendFailed),
+                    AkkoHuaxiExchangeStatus.MouseNotConnected => Reading(name, vendorId, productId, null, AkkoHuaxiMouse.NoteMouseNotConnected),
+                    _ => Reading(name, vendorId, productId, null, AkkoHuaxiMouse.NoteNoInfoReply),
                 };
             }
             finally
@@ -129,14 +144,14 @@ internal sealed class AkkoHuaxiSource : IVendorBatterySource
         }
     }
 
-    private static RawDeviceReading Reading(string? name, int? percent, string? note, bool? charging = null) => new()
+    private static RawDeviceReading Reading(string? name, int vendorId, int productId, int? percent, string? note, bool? charging = null) => new()
     {
         SourceId = "akko-huaxi",
         Priority = SourcePriority.Vendor,
-        InstanceId = "huaxi:" + AkkoHuaxiMouse.VendorId.ToString("X4") + ":" + AkkoHuaxiMouse.ProductId.ToString("X4"),
+        InstanceId = "huaxi:" + vendorId.ToString("X4") + ":" + productId.ToString("X4"),
         WindowsName = name,
-        VendorId = AkkoHuaxiMouse.VendorId,
-        ProductId = AkkoHuaxiMouse.ProductId,
+        VendorId = vendorId,
+        ProductId = productId,
         KindHint = DeviceKind.Mouse,
         BatteryPercent = percent,
         Charging = charging,
