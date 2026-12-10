@@ -36,6 +36,10 @@ internal static class NativeMethods
     public const int SwpNoMove = 0x0002;
     public const int SwpNoActivate = 0x0010;
     public const int SwpShowWindow = 0x0040;
+    public const int SwShowNoActivate = 4;
+    public const int WmWindowPosChanged = 0x0047;
+    public const int DwmwaCloak = 13;
+    public const int DwmwaCloaked = 14;
     public const int GwlpHwndParent = -8;
     public const uint GwHwndPrev = 3;
     public const uint GenericRead = 0x80000000;
@@ -141,6 +145,21 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool IsWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hwnd, int command);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
@@ -321,6 +340,36 @@ internal static class NativeMethods
 
     public static bool IsShellWindow(string className) => className is
         "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "NotifyIconOverflowWindow";
+
+    public static int CloakFlags(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+            return 0;
+        return DwmGetWindowAttribute(hwnd, DwmwaCloaked, out var value, Marshal.SizeOf<int>()) == 0
+            ? value
+            : 0;
+    }
+
+    /// <summary>
+    /// Show Desktop minimizes this window or cloaks it. <c>DWMWA_CLOAK</c>
+    /// clears an app cloak. A shell cloak is not always cleared that way;
+    /// showing without activation still drops the minimized and hidden states.
+    /// The caller puts the window back above the desktop.
+    /// </summary>
+    public static void RevealFromShowDesktop(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+            return;
+        var cloaked = CloakFlags(hwnd);
+        if (cloaked != 0)
+        {
+            var clear = 0;
+            _ = DwmSetWindowAttribute(hwnd, DwmwaCloak, ref clear, Marshal.SizeOf<int>());
+        }
+
+        if (IsIconic(hwnd) || !IsWindowVisible(hwnd) || cloaked != 0)
+            ShowWindow(hwnd, SwShowNoActivate);
+    }
 }
 
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
