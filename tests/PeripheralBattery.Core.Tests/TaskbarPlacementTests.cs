@@ -110,6 +110,43 @@ public class TaskbarPlacementTests
     }
 
     [Fact]
+    public void Show_desktop_suppression_is_placed_again()
+    {
+        var placed = new PlacedWidget(true, 1500, 1044, 84, 32, 0x1200);
+        Assert.True(TaskbarPlacement.SamePlace(placed, placed));
+        Assert.False(TaskbarPlacement.HiddenByShowDesktop(iconic: false, cloaked: 0));
+        Assert.False(TaskbarPlacement.NeedsRaise(placed, placed, trayCoversOverlay: false));
+
+        Assert.True(TaskbarPlacement.HiddenByShowDesktop(iconic: true, cloaked: 0));
+        Assert.True(TaskbarPlacement.HiddenByShowDesktop(iconic: false, cloaked: TaskbarPlacement.DwmCloakedShell));
+        Assert.True(TaskbarPlacement.HiddenByShowDesktop(iconic: false, cloaked: TaskbarPlacement.DwmCloakedApp));
+        Assert.True(TaskbarPlacement.HiddenByShowDesktop(
+            iconic: false,
+            cloaked: TaskbarPlacement.DwmCloakedShell | TaskbarPlacement.DwmCloakedInherited));
+        Assert.True(TaskbarPlacement.HiddenByShowDesktop(iconic: false, cloaked: 0, win32Hidden: true));
+        Assert.True(TaskbarPlacement.HiddenByShowDesktop(iconic: false, cloaked: 0, coveredByDesktop: true));
+        Assert.True(TaskbarPlacement.NeedsRaise(placed, placed, trayCoversOverlay: false, hiddenByShowDesktop: true));
+
+        // A cloak inherited from the tray is the tray's own visibility, not Show Desktop.
+        Assert.False(TaskbarPlacement.HiddenByShowDesktop(iconic: false, cloaked: TaskbarPlacement.DwmCloakedInherited));
+        Assert.False(TaskbarPlacement.NeedsRaise(
+            placed,
+            placed,
+            trayCoversOverlay: false,
+            hiddenByShowDesktop: TaskbarPlacement.HiddenByShowDesktop(
+                iconic: false,
+                cloaked: TaskbarPlacement.DwmCloakedInherited)));
+        Assert.True(TaskbarPlacement.IsDesktopWindow("Progman"));
+        Assert.True(TaskbarPlacement.IsDesktopWindow("WorkerW"));
+        Assert.False(TaskbarPlacement.IsDesktopWindow("Shell_TrayWnd"));
+
+        // Collapsed auto-hide and a fullscreen app stay hidden. Those checks
+        // happen before a place, so Show Desktop cannot bring the pill back.
+        Assert.False(TaskbarPlacement.ShouldShow(true, collapsed: true, fullscreenApp: false));
+        Assert.False(TaskbarPlacement.ShouldShow(true, collapsed: false, fullscreenApp: true));
+    }
+
+    [Fact]
     public void Auto_hide_and_fullscreen_hide_the_widget()
     {
         Assert.True(TaskbarPlacement.IsCollapsed(autoHide: true, visibleThickness: 2));

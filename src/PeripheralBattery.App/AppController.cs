@@ -43,6 +43,13 @@ public sealed class AppController : IDisposable
     private IntPtr _menuShell;
     private bool _retriedForeground;
     private bool _disposed;
+    private IntPtr _showDesktopHwnd;
+    private HwndSourceHook? _showDesktopHook;
+    private bool _hidingWidget;
+    private bool _applyingPlacement;
+    private bool _restoreQueued;
+    private long _lastShowDesktopRestore;
+    private const int ShowDesktopRestoreGapMs = 800;
 
     public AppController(bool sessionDemo)
     {
@@ -181,6 +188,7 @@ public sealed class AppController : IDisposable
         _taskbar.Detach();
         _tray.Dispose();
         UserSettingsStore.Save(SettingsPath, _settings);
+        UnwatchShowDesktop();
         if (!_widgetDestroyed)
             _widget.Close();
         _list.Close();
@@ -428,57 +436,87 @@ public sealed class AppController : IDisposable
         _widgetHeight = size.Height;
         var wasShown = _widget.IsVisible;
         var hwnd = WidgetHandle();
+        WatchShowDesktop(hwnd);
         var tray = bar.TrayWindow;
         var owner = OwnerOf(hwnd);
         var applied = new PlacedWidget(wasShown, _placedX, _placedY, _placedW, _placedH, owner);
         var desired = new PlacedWidget(true, x, y, size.Width, size.Height, tray.ToInt64());
         var ownedByTray = tray != IntPtr.Zero && owner == tray.ToInt64();
         var covered = wasShown && !ownedByTray && hwnd != IntPtr.Zero && tray != IntPtr.Zero && !IsAbove(hwnd, tray);
-        var raise = TaskbarPlacement.NeedsRaise(applied, desired, covered) || _placing != _placedMode;
+        // Show Desktop minimizes this top-level window, cloaks it, or raises
+        // the desktop over a window with no minimize box. The slot did not
+        // move, and an owned pill skips the tray z-order check, so neither
+        // comparison notices. Place it again when that happened.
+        var hiddenByShowDesktop = SuppressedByShowDesktop(hwnd, wasShown);
+        var raise = TaskbarPlacement.NeedsRaise(applied, desired, covered, hiddenByShowDesktop) || _placing != _placedMode;
         PaintWidget(bar);
         if (!raise)
             return;
 
-        _widget.Width = Math.Max(1, TaskbarPlacement.PxToDip(size.Width, bar.Dpi));
-        _widget.Height = Math.Max(1, TaskbarPlacement.PxToDip(size.Height, bar.Dpi));
-        _widget.Left = TaskbarPlacement.PxToDip(x, bar.Dpi);
-        _widget.Top = TaskbarPlacement.PxToDip(y, bar.Dpi);
-        if (!wasShown)
-            _widget.Show();
-        hwnd = WidgetHandle();
-        if (hwnd == IntPtr.Zero)
-            return;
+        _applyingPlacement = true;
+        try
+        {
+            _widget.Width = Math.Max(1, TaskbarPlacement.PxToDip(size.Width, bar.Dpi));
+            _widget.Height = Math.Max(1, TaskbarPlacement.PxToDip(size.Height, bar.Dpi));
+            _widget.Left = TaskbarPlacement.PxToDip(x, bar.Dpi);
+            _widget.Top = TaskbarPlacement.PxToDip(y, bar.Dpi);
+            if (_widget.WindowState == WindowState.Minimized)
+                _widget.WindowState = WindowState.Normal;
+            if (!wasShown)
+                _widget.Show();
+            hwnd = WidgetHandle();
+            WatchShowDesktop(hwnd);
+            if (hwnd == IntPtr.Zero)
+                return;
 
-        _placedX = x;
-        _placedY = y;
-        _placedW = size.Width;
-        _placedH = size.Height;
-        _placedMode = _placing;
-        // Shell_TrayWnd is topmost. A click on empty taskbar space raises it
-        // over other topmost windows and covers this overlay. Owning the popup
-        // to that tray keeps the pill above the bar. SetWindowPos applies the
-        // owner change; without it the click stays covered. Skip that while a
-        // menu session is active: ShowMenu cleared the owner so the menu can
-        // stay up, and putting the owner back joins Explorer's input queue.
-        if (_menuSession.RestoreTaskbarOwner)
-            BindTrayOwner(hwnd, tray);
-        NativeMethods.SetWindowPos(
-            hwnd,
-            NativeMethods.HwndTopmost,
-            x,
-            y,
-            size.Width,
-            size.Height,
-            (uint)(NativeMethods.SwpNoActivate | NativeMethods.SwpShowWindow));
+            _placedX = x;
+            _placedY = y;
+            _placedW = size.Width;
+            _placedH = size.Height;
+            _placedMode = _placing;
+            if (hiddenByShowDesktop)
+                NativeMethods.RevealFromShowDesktop(hwnd);
+            // Shell_TrayWnd is topmost. A click on empty taskbar space raises it
+            // over other topmost windows and covers this overlay. Owning the popup
+            // to that tray keeps the pill above the bar. SetWindowPos applies the
+            // owner change; without it the click stays covered. Skip that while a
+            // menu session is active: ShowMenu cleared the owner so the menu can
+            // stay up, and putting the owner back joins Explorer's input queue.
+            if (_menuSession.RestoreTaskbarOwner)
+                BindTrayOwner(hwnd, tray);
+            NativeMethods.SetWindowPos(
+                hwnd,
+                NativeMethods.HwndTopmost,
+                x,
+                y,
+                size.Width,
+                size.Height,
+                (uint)(NativeMethods.SwpNoActivate | NativeMethods.SwpShowWindow));
+        }
+        finally
+        {
+            _applyingPlacement = false;
+        }
     }
 
     private void HideWidget()
     {
         if (_widgetDestroyed)
             return;
-        if (_widget.IsVisible)
-            _widget.Hide();
-        ReleaseTrayOwner();
+        // Hide and the owner clear both move the window. Those messages are
+        // not Show Desktop; restoring from them would undo auto-hide and
+        // fullscreen.
+        _hidingWidget = true;
+        try
+        {
+            if (_widget.IsVisible)
+                _widget.Hide();
+            ReleaseTrayOwner();
+        }
+        finally
+        {
+            _hidingWidget = false;
+        }
     }
 
     private void EnsureWidget()
@@ -558,6 +596,81 @@ public sealed class AppController : IDisposable
         }
 
         return true;
+    }
+
+    private static bool DesktopIsAbove(IntPtr window)
+    {
+        if (window == IntPtr.Zero)
+            return false;
+        var guard = 0;
+        for (var cursor = NativeMethods.GetWindow(window, NativeMethods.GwHwndPrev);
+             cursor != IntPtr.Zero && guard < 48;
+             cursor = NativeMethods.GetWindow(cursor, NativeMethods.GwHwndPrev))
+        {
+            guard++;
+            if (TaskbarPlacement.IsDesktopWindow(NativeMethods.ClassNameOf(cursor)))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool SuppressedByShowDesktop(IntPtr hwnd, bool wpfShown)
+    {
+        if (hwnd == IntPtr.Zero)
+            return false;
+        return TaskbarPlacement.HiddenByShowDesktop(
+            NativeMethods.IsIconic(hwnd),
+            NativeMethods.CloakFlags(hwnd),
+            wpfShown && !NativeMethods.IsWindowVisible(hwnd),
+            DesktopIsAbove(hwnd));
+    }
+
+    private void WatchShowDesktop(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || hwnd == _showDesktopHwnd)
+            return;
+        var source = HwndSource.FromHwnd(hwnd);
+        if (source is null)
+            return;
+        UnwatchShowDesktop();
+        _showDesktopHook ??= OnShowDesktopMessage;
+        _showDesktopHwnd = hwnd;
+        source.AddHook(_showDesktopHook);
+    }
+
+    private void UnwatchShowDesktop()
+    {
+        if (_showDesktopHwnd == IntPtr.Zero || _showDesktopHook is null)
+            return;
+        HwndSource.FromHwnd(_showDesktopHwnd)?.RemoveHook(_showDesktopHook);
+        _showDesktopHwnd = IntPtr.Zero;
+    }
+
+    private IntPtr OnShowDesktopMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != NativeMethods.WmWindowPosChanged)
+            return IntPtr.Zero;
+        if (_disposed || _widgetDestroyed || _hidingWidget || _applyingPlacement || _restoreQueued)
+            return IntPtr.Zero;
+        if (!_menuSession.RestoreTaskbarOwner)
+            return IntPtr.Zero;
+        if (Environment.TickCount64 - _lastShowDesktopRestore < ShowDesktopRestoreGapMs)
+            return IntPtr.Zero;
+        if (!SuppressedByShowDesktop(hwnd, _widget.IsVisible))
+            return IntPtr.Zero;
+        _restoreQueued = true;
+        _lastShowDesktopRestore = Environment.TickCount64;
+        _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RestoreAfterShowDesktop));
+        return IntPtr.Zero;
+    }
+
+    private void RestoreAfterShowDesktop()
+    {
+        _restoreQueued = false;
+        if (_disposed || _hidingWidget || !_menuSession.RestoreTaskbarOwner)
+            return;
+        FollowTaskbar();
     }
 
     private TaskbarSnapshot? ResolveAnchor() =>

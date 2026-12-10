@@ -144,6 +144,33 @@ public static class TaskbarPlacement
         userEnabled && !collapsed && !fullscreenApp;
 
     /// <summary>
+    /// Bits from <c>DWMWA_CLOAKED</c>. Show Desktop sets the shell bit.
+    /// A window cloaked only because its owner is cloaked has the inherited bit
+    /// alone, and that follows the tray rather than Show Desktop.
+    /// </summary>
+    public const int DwmCloakedApp = 0x1;
+    public const int DwmCloakedShell = 0x2;
+    public const int DwmCloakedInherited = 0x4;
+
+    /// <summary>
+    /// Progman and WorkerW are the desktop windows Win+D raises over a window
+    /// that has no minimize box. The taskbar is not one of them.
+    /// </summary>
+    public static bool IsDesktopWindow(string className) =>
+        className is "Progman" or "WorkerW";
+
+    /// <summary>
+    /// Show Desktop minimizes a top-level overlay, cloaks it, hides it, or
+    /// raises the desktop over it. The slot on the bar does not move, so a
+    /// position comparison still matches and the pill stays gone.
+    /// </summary>
+    public static bool HiddenByShowDesktop(bool iconic, int cloaked, bool win32Hidden = false, bool coveredByDesktop = false) =>
+        iconic
+        || win32Hidden
+        || coveredByDesktop
+        || (cloaked & ~DwmCloakedInherited) != 0;
+
+    /// <summary>
     /// True when the overlay is already shown at this slot and owned by the same
     /// tray window. The taskbar is topmost, and a click on its empty space raises
     /// it over every sibling topmost window. An owned popup stays above its owner,
@@ -159,12 +186,14 @@ public static class TaskbarPlacement
         && applied.TrayWindow == desired.TrayWindow;
 
     /// <summary>
-    /// Place again when the slot changed or the tray window is above the overlay.
-    /// A covering tray is the empty-space click: the bar was raised and the pill
-    /// has to be put back above it. Hiding for auto-hide or fullscreen is separate.
+    /// Place again when the slot changed, the tray is above the overlay, or
+    /// Show Desktop suppressed it. A covering tray is the empty-space click:
+    /// the bar was raised and the pill has to be put back above it. Auto-hide
+    /// and fullscreen never reach this comparison; <see cref="ShouldShow"/>
+    /// hides the pill before a place is considered.
     /// </summary>
-    public static bool NeedsRaise(PlacedWidget applied, PlacedWidget desired, bool trayCoversOverlay) =>
-        (desired.Shown && trayCoversOverlay) || !SamePlace(applied, desired);
+    public static bool NeedsRaise(PlacedWidget applied, PlacedWidget desired, bool trayCoversOverlay, bool hiddenByShowDesktop = false) =>
+        (desired.Shown && (trayCoversOverlay || hiddenByShowDesktop)) || !SamePlace(applied, desired);
 
     public static int VisibleThickness(
         TaskbarEdge edge,
