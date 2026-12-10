@@ -14,5 +14,6 @@ internal static class VendorSourceRegistry
         yield return new AkkoHuaxiSource();
         yield return new AtkOfficialSource();
         yield return new XiberiaHeadsetSource();
+        yield return new OfficialHubSource();
     }
 }

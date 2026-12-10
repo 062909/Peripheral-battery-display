@@ -188,6 +188,9 @@ internal static class NativeMethods
     public static extern bool HidD_GetFeature(IntPtr device, byte[] report, int length);
 
     [DllImport("hid.dll", SetLastError = true)]
+    public static extern bool HidD_SetFeature(IntPtr device, byte[] report, int length);
+
+    [DllImport("hid.dll", SetLastError = true)]
     public static extern bool HidD_GetInputReport(IntPtr device, byte[] report, int length);
 
     [DllImport("hid.dll", SetLastError = true)]
